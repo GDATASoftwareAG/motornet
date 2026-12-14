@@ -47,6 +47,41 @@ Motor.NET comes by default already with two health checks for message processing
 - `MessageProcessingHealthCheck`: Fails when no messages were consumed in a certain time frame from the Motor.NET internal queue although it has at least some messages.
 - `TooManyTemporaryFailuresHealthCheck`: Fails when too many messages led to a failure since the last message was correctly handled (either successful or as invalid input).
 
+## Tracing (OpenTelemetry / OTLP)
+
+Motor.NET exports traces via [OTLP](https://opentelemetry.io/docs/specs/otlp/) (OpenTelemetry Protocol). Configure the exporter in the `OtlpExporter` section of your configuration:
+
+```json
+{
+  "OtlpExporter": {
+    "Endpoint": "http://jaeger-collector:4317",
+    "Protocol": "Grpc"
+  }
+}
+```
+
+Available options include `Endpoint`, `Protocol` (`Grpc` or `HttpProtobuf`), `Headers` (e.g. for authentication) and `TimeoutMilliseconds`.
+The standard OpenTelemetry environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`) are supported as well.
+Without any configuration, traces are sent via gRPC to `http://localhost:4317` (`http://localhost:4318` for `HttpProtobuf`).
+
+The backend has to accept OTLP. Jaeger supports it natively (for older versions set `COLLECTOR_OTLP_ENABLED=true`) on ports 4317 (gRPC) and 4318 (HTTP).
+
+### Migrating from the Jaeger exporter
+
+The Jaeger exporter (`OpenTelemetry.Exporter.Jaeger`) was removed, since it is deprecated and has an unfixed security advisory ([GHSA-38h3-2333-qx47](https://github.com/advisories/GHSA-38h3-2333-qx47)). This is a breaking change:
+
+- The configuration section `JaegerExporter` is no longer read (without any error). Move your settings to `OtlpExporter`:
+
+  | Jaeger (old)                                               | OTLP (new)                              |
+  |------------------------------------------------------------|-----------------------------------------|
+  | `AgentHost` / `AgentPort` (UDP, default `localhost:6831`)  | `Endpoint`                              |
+  | `Protocol` (`UdpCompactThrift` / `HttpBinaryThrift`)       | `Protocol` (`Grpc` / `HttpProtobuf`)    |
+  | `Endpoint` (collector HTTP)                                | `Endpoint`                              |
+
+- The default without configuration changed from UDP `localhost:6831` to gRPC `http://localhost:4317`. Traces will silently go missing if you relied on the old default.
+- A Jaeger agent that only offers UDP port 6831 is no longer sufficient. Use the Jaeger collector or an OpenTelemetry Collector.
+- `TelemetryHostBuilderExtensions.JaegerExporter`, `TracingHostBuilderExtensions.JaegerExporter` and `LogEvents.JaegerConfigurationFailed` were removed.
+
 ## Compression (Optional)
 
 [Gzip][gzip] compression can optionally be enabled for consumers and publishers. By enabling it for a publisher, the payload of

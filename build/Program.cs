@@ -22,7 +22,7 @@ public class BuildContext : FrostingContext
 {
     private const string SolutionFileName = "Motor.NET.slnx";
 
-    public IEnumerable<DotNetVersion> DotNetVersions { get; } = [DotNetVersion.Net8, DotNetVersion.Net9];
+    public IEnumerable<DotNetVersion> DotNetVersions { get; } = [DotNetVersion.Net10, DotNetVersion.Net11];
     public string SolutionDirectory => Directory.GetCurrentDirectory();
     public string SolutionFilePath => Path.Combine(SolutionDirectory, SolutionFileName);
     public string TestDirectory => Path.Combine(SolutionDirectory, "test");
