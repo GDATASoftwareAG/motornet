@@ -38,6 +38,8 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
     private readonly List<IRawMessagePublisher<TData>> _deadLetterPublisher;
     private IConsumer<string?, byte[]>? _consumer;
     private readonly CancellationTokenSource _internalCts = new();
+    private static readonly TimeSpan ConsumeLoopShutdownTimeout = TimeSpan.FromSeconds(30);
+    private Task? _consumeLoop;
 
     public KafkaMessageConsumer(
         ILogger<KafkaMessageConsumer<TData>> logger,
@@ -105,60 +107,60 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
     public async Task ExecuteAsync(CancellationToken token = default)
     {
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_internalCts.Token, token);
-        await Task.Run(
-                async () =>
+        _consumeLoop = Task.Run(
+            async () =>
+            {
+                var committer = ExecuteCommitLoopAsync(cts.Token);
+
+                try
                 {
-                    var committer = ExecuteCommitLoopAsync(cts.Token);
-
-                    try
+                    while (!cts.Token.IsCancellationRequested)
                     {
-                        while (!cts.Token.IsCancellationRequested)
+                        try
                         {
-                            try
+                            if (!await _processedMessages.Writer.WaitToWriteAsync(cts.Token))
                             {
-                                if (!await _processedMessages.Writer.WaitToWriteAsync(cts.Token))
-                                {
-                                    break;
-                                }
-
-                                var msg = _consumer?.Consume(cts.Token);
-                                if (msg is { IsPartitionEOF: false })
-                                {
-                                    await _processedMessages.Writer.WriteAsync(
-                                        SingleMessageHandlingAsync(msg, cts.Token),
-                                        cts.Token
-                                    );
-                                }
-                                else
-                                {
-                                    _logger.LogDebug(LogEvents.NoMessageReceived, "No messages received");
-                                }
+                                break;
                             }
-                            catch (Exception e) when (e is not OperationCanceledException or ChannelClosedException)
+
+                            var msg = _consumer?.Consume(cts.Token);
+                            if (msg is { IsPartitionEOF: false })
                             {
-                                _logger.LogError(LogEvents.MessageReceivedFailure, e, "Failed to receive message.");
+                                await _processedMessages.Writer.WriteAsync(
+                                    SingleMessageHandlingAsync(msg, cts.Token),
+                                    cts.Token
+                                );
+                            }
+                            else
+                            {
+                                _logger.LogDebug(LogEvents.NoMessageReceived, "No messages received");
                             }
                         }
-
-                        await committer;
-                    }
-                    catch (Exception e) when (e is OperationCanceledException or ChannelClosedException)
-                    {
-                        // Execution was cancelled
+                        catch (Exception e) when (e is not OperationCanceledException or ChannelClosedException)
+                        {
+                            _logger.LogError(LogEvents.MessageReceivedFailure, e, "Failed to receive message.");
+                        }
                     }
 
-                    Commit();
-                    _logger.LogInformation(LogEvents.TerminatingKafkaListener, "Terminating Kafka listener...");
-                },
-                cts.Token
-            )
-            .ConfigureAwait(false);
+                    await committer;
+                }
+                catch (Exception e) when (e is OperationCanceledException or ChannelClosedException)
+                {
+                    // Execution was cancelled
+                }
+
+                Commit();
+                _logger.LogInformation(LogEvents.TerminatingKafkaListener, "Terminating Kafka listener...");
+            },
+            cts.Token
+        );
+        await _consumeLoop.ConfigureAwait(false);
     }
 
-    public Task StopAsync(CancellationToken token = default)
+    public async Task StopAsync(CancellationToken token = default)
     {
+        await CancelAndWaitForConsumeLoopAsync().ConfigureAwait(false);
         CloseOrDispose();
-        return Task.CompletedTask;
     }
 
     private void WriteLog(LogMessage logMessage)
@@ -514,16 +516,40 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
         if (disposing)
         {
             _timer.Dispose();
+            CancelAndWaitForConsumeLoopAsync().GetAwaiter().GetResult();
             CloseOrDispose();
+        }
+    }
+
+    private async Task CancelAndWaitForConsumeLoopAsync()
+    {
+        try
+        {
+            await _internalCts.CancelAsync().ConfigureAwait(false);
+            if (_consumeLoop is not null)
+            {
+                await _consumeLoop.WaitAsync(ConsumeLoopShutdownTimeout).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or OperationCanceledException or TimeoutException)
+        {
+            // loop was cancelled, the consumer is already disposed, or the loop did not stop in time
         }
     }
 
     private void CloseOrDispose()
     {
+        // The poll loop must not use the native consumer handle anymore when it gets closed and disposed,
+        // otherwise librdkafka accesses freed memory.
+        if (_consumeLoop is { IsCompleted: false })
+        {
+            _logger.LogWarning("Kafka consume loop did not stop in time, skipping close of the consumer.");
+            return;
+        }
+
         try
         {
             _consumer?.Close();
-            _internalCts.Cancel();
         }
         catch (ObjectDisposedException)
         {

@@ -8,7 +8,6 @@ namespace Motor.Extensions.Diagnostics.Tracing;
 [Obsolete("Replaced by TelemetryHostBuilderExtensions")]
 public static class TracingHostBuilderExtensions
 {
-    public static readonly string JaegerExporter = TelemetryHostBuilderExtensions.JaegerExporter;
     public static readonly string OpenTelemetry = TelemetryHostBuilderExtensions.OpenTelemetry;
 
     public static readonly string AttributeMotorNetEnvironment =
