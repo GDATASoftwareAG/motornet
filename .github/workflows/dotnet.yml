@@ -30,8 +30,8 @@ jobs:
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
+            10.0.x
+            11.0.x
       - name: Build
         run: |
           # this should not be necessary, but for some reason cake is not restoring tools correctly

@@ -14,7 +14,6 @@ namespace Motor.Extensions.Diagnostics.Telemetry;
 
 public static class TelemetryHostBuilderExtensions
 {
-    public static readonly string JaegerExporter = "JaegerExporter";
     public static readonly string OtlpExporter = "OtlpExporter";
     public static readonly string OpenTelemetry = "OpenTelemetry";
     public static readonly string AttributeMotorNetEnvironment = "motor.net.environment";
@@ -27,19 +26,7 @@ public static class TelemetryHostBuilderExtensions
             Activity.DefaultIdFormat = ActivityIdFormat.W3C;
             Activity.ForceDefaultIdFormat = true;
 
-            UsedExporter? usedExport;
-            if (hostBuilder.Configuration.GetSection(OtlpExporter).Exists())
-            {
-                hostBuilder.Services.Configure<OtlpExporterOptions>(hostBuilder.Configuration.GetSection(OtlpExporter));
-                usedExport = UsedExporter.Otlp;
-            }
-            else
-            {
-                hostBuilder.Services.Configure<JaegerExporterOptions>(
-                    hostBuilder.Configuration.GetSection(JaegerExporter)
-                );
-                usedExport = UsedExporter.Jaeger;
-            }
+            hostBuilder.Services.Configure<OtlpExporterOptions>(hostBuilder.Configuration.GetSection(OtlpExporter));
 
             var telemetryOptions = new OpenTelemetryOptions();
             hostBuilder.Configuration.GetSection(OpenTelemetry).Bind(telemetryOptions);
@@ -56,7 +43,7 @@ public static class TelemetryHostBuilderExtensions
                         .AddSource(OpenTelemetryOptions.DefaultActivitySourceName)
                         .AddSource(telemetryOptions.Sources.ToArray())
                         .SetMotorSampler(telemetryOptions)
-                        .AddExporter(usedExport);
+                        .AddOtlpExporter();
                     if (builder is IDeferredTracerProviderBuilder deferredTracerProviderBuilder)
                     {
                         deferredTracerProviderBuilder.Configure(
@@ -111,20 +98,5 @@ public static class TelemetryHostBuilderExtensions
 
         builder.SetSampler(new ParentBasedSampler(sampler));
         return builder;
-    }
-
-    private static void AddExporter(this TracerProviderBuilder builder, UsedExporter? exporter)
-    {
-        switch (exporter)
-        {
-            case UsedExporter.Otlp:
-                builder.AddOtlpExporter();
-                break;
-            case UsedExporter.Jaeger:
-                builder.AddJaegerExporter();
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(exporter), exporter, null);
-        }
     }
 }

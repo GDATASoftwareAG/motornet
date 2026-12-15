@@ -13,35 +13,9 @@ namespace Motor.Extensions.Hosting.BackgroundService_IntegrationTest;
 
 public class BackgroundServiceTests
 {
-    [Fact]
-    public async Task WaitUntilHealthy_UnsafeHostedService_ThrowsException()
-    {
-        await using var host = MotorTestHost
-            .BasedOn<ExampleProgram>()
-            .ConfigureServices(services =>
-            {
-                services.AddHostedService<UnsafeHostedService>();
-                services.AddHostedService<BackgroundStartupTask>();
-            })
-            .Build();
-
-        Assert.Throws<Exception>(() => host.Services.GetRequiredService<ISharedService>());
-    }
-
-    private class UnsafeHostedService(ISharedService service) : Microsoft.Extensions.Hosting.BackgroundService
-    {
-        protected override Task ExecuteAsync(CancellationToken ct)
-        {
-            if (!service.IsStarted())
-            {
-                throw new Exception("Service not started");
-            }
-
-            service.Finish();
-            return Task.CompletedTask;
-        }
-    }
-
+    // Note: Since .NET 10 BackgroundService.ExecuteAsync runs completely on a background thread. A plain BackgroundService
+    // therefore no longer fails deterministically when it uses a service that is not started yet; it races with the
+    // other hosted services. StartedBackgroundService avoids this by waiting until the application has started.
     [Fact]
     public async Task WaitUntilHealthy_SafeHostedService_StartsSuccessfully()
     {
@@ -54,6 +28,12 @@ public class BackgroundServiceTests
             })
             .Build();
         var sharedService = host.Services.GetRequiredService<ISharedService>();
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!sharedService.IsFinished() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
 
         Assert.True(sharedService.IsFinished());
     }
