@@ -10,8 +10,8 @@ public interface ISharedService
 
 public class SharedService : ISharedService
 {
-    private bool _started;
-    private bool _finished;
+    private volatile bool _started;
+    private volatile bool _finished;
 
     public void Start()
     {

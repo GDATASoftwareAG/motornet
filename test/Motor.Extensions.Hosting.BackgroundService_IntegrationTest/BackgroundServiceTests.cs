@@ -29,6 +29,12 @@ public class BackgroundServiceTests
             .Build();
         var sharedService = host.Services.GetRequiredService<ISharedService>();
 
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!sharedService.IsFinished() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
         Assert.True(sharedService.IsFinished());
     }
 
