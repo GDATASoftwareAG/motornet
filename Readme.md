@@ -60,6 +60,17 @@ Motor.NET exports traces via [OTLP](https://opentelemetry.io/docs/specs/otlp/) (
 }
 ```
 
+With `HttpProtobuf` the exporter does not append a signal path to an explicit `Endpoint`, so use the full trace URL:
+
+```json
+{
+  "OtlpExporter": {
+    "Endpoint": "http://jaeger-collector:4318/v1/traces",
+    "Protocol": "HttpProtobuf"
+  }
+}
+```
+
 Available options include `Endpoint`, `Protocol` (`Grpc` or `HttpProtobuf`), `Headers` (e.g. for authentication) and `TimeoutMilliseconds`.
 The standard OpenTelemetry environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`) are supported as well.
 Without any configuration, traces are sent via gRPC to `http://localhost:4317` (`http://localhost:4318` for `HttpProtobuf`).
