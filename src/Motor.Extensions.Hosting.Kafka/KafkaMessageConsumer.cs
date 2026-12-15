@@ -107,9 +107,12 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
     public async Task ExecuteAsync(CancellationToken token = default)
     {
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_internalCts.Token, token);
+        // Gate the worker until _consumeLoop is published, so StopAsync/Dispose can never miss a running poll.
+        var loopPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _consumeLoop = Task.Run(
             async () =>
             {
+                await loopPublished.Task.ConfigureAwait(false);
                 var committer = ExecuteCommitLoopAsync(cts.Token);
 
                 try
@@ -148,18 +151,33 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
                 {
                     // Execution was cancelled
                 }
+                finally
+                {
+                    // Always stop and join the committer, so it can not call StoreOffset while the handle is closing.
+                    await cts.CancelAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await committer.WaitAsync(ConsumeLoopShutdownTimeout).ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                        when (e is OperationCanceledException or ChannelClosedException or TimeoutException)
+                    {
+                        // committer was cancelled or did not stop in time
+                    }
+                }
 
                 Commit();
                 _logger.LogInformation(LogEvents.TerminatingKafkaListener, "Terminating Kafka listener...");
             },
             cts.Token
         );
+        loopPublished.SetResult();
         await _consumeLoop.ConfigureAwait(false);
     }
 
     public async Task StopAsync(CancellationToken token = default)
     {
-        await CancelAndWaitForConsumeLoopAsync().ConfigureAwait(false);
+        await ShutdownAsync(token).ConfigureAwait(false);
         CloseOrDispose();
     }
 
@@ -367,7 +385,7 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
             throw new InvalidOperationException("Awaited channel data has been removed by another consumer");
         }
 
-        return await consumeAndProcessTask;
+        return await consumeAndProcessTask.WaitAsync(cancellationToken);
     }
 
     private void Commit()
@@ -396,13 +414,27 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
         var autoCommitIntervalMs = _options.AutoCommitIntervalMs;
         if (autoCommitIntervalMs != null)
         {
-            _timer.Change(autoCommitIntervalMs.Value, Timeout.Infinite);
+            try
+            {
+                _timer.Change(autoCommitIntervalMs.Value, Timeout.Infinite);
+            }
+            catch (ObjectDisposedException)
+            {
+                // shutting down
+            }
         }
     }
 
     private void StopCommitTimer()
     {
-        _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        try
+        {
+            _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException)
+        {
+            // shutting down
+        }
     }
 
     private void HandleCommitTimer(object? state)
@@ -515,20 +547,29 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
     {
         if (disposing)
         {
-            _timer.Dispose();
-            CancelAndWaitForConsumeLoopAsync().GetAwaiter().GetResult();
+            ShutdownAsync(CancellationToken.None).GetAwaiter().GetResult();
             CloseOrDispose();
         }
     }
 
-    private async Task CancelAndWaitForConsumeLoopAsync()
+    private async Task ShutdownAsync(CancellationToken token)
+    {
+        await CancelAndWaitForConsumeLoopAsync(token).ConfigureAwait(false);
+        if (_consumeLoop is null or { IsCompleted: true })
+        {
+            // DisposeAsync completes when a running callback has finished, so no commit happens while closing.
+            await _timer.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task CancelAndWaitForConsumeLoopAsync(CancellationToken token)
     {
         try
         {
             await _internalCts.CancelAsync().ConfigureAwait(false);
             if (_consumeLoop is not null)
             {
-                await _consumeLoop.WaitAsync(ConsumeLoopShutdownTimeout).ConfigureAwait(false);
+                await _consumeLoop.WaitAsync(ConsumeLoopShutdownTimeout, token).ConfigureAwait(false);
             }
         }
         catch (Exception e) when (e is ObjectDisposedException or OperationCanceledException or TimeoutException)
