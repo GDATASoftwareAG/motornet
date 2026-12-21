@@ -25,7 +25,7 @@ public record ConsumeResultAndProcessedMessageStatus(
     ProcessedMessageStatus ProcessedMessageStatus
 );
 
-public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisposable
+public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisposable, IAsyncDisposable
     where TData : notnull
 {
     private readonly IApplicationNameService _applicationNameService;
@@ -562,31 +562,6 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
         return _consumer.Committed(TimeSpan.FromSeconds(10));
     }
 
-    private void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            var shutdown = StartShutdown();
-            try
-            {
-                shutdown.WaitAsync(ConsumeLoopShutdownTimeout).GetAwaiter().GetResult();
-            }
-            catch (TimeoutException)
-            {
-                _logger.LogWarning(
-                    "Kafka shutdown did not finish in time, the consumer is closed once the consume loop stopped."
-                );
-            }
-            catch (Exception e)
-            {
-                _logger.LogError(e, "Kafka consume loop failed.");
-            }
-
-            // The consume loop may still use the token source if the wait timed out.
-            _ = shutdown.ContinueWith(_ => _internalCts.Dispose(), TaskScheduler.Default);
-        }
-    }
-
     private Task StartShutdown()
     {
         lock (_lifecycleLock)
@@ -645,8 +620,53 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
         }
     }
 
+    public async ValueTask DisposeAsync()
+    {
+        var shutdown = StartShutdown();
+        try
+        {
+            await shutdown.WaitAsync(ConsumeLoopShutdownTimeout).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            LogDisposeFailure(e);
+        }
+
+        ReleaseCancellationTokenSource(shutdown);
+    }
+
     public void Dispose()
     {
-        Dispose(true);
+        var shutdown = StartShutdown();
+        try
+        {
+            shutdown.WaitAsync(ConsumeLoopShutdownTimeout).GetAwaiter().GetResult();
+        }
+        catch (Exception e)
+        {
+            LogDisposeFailure(e);
+        }
+
+        ReleaseCancellationTokenSource(shutdown);
+    }
+
+    private void LogDisposeFailure(Exception e)
+    {
+        if (e is TimeoutException)
+        {
+            _logger.LogWarning(
+                "Kafka shutdown did not finish in time, the consumer is closed once the consume loop stopped."
+            );
+        }
+        else
+        {
+            _logger.LogError(e, "Kafka consume loop failed.");
+        }
+    }
+
+    // The consume loop may still use the token source if the wait timed out.
+    private void ReleaseCancellationTokenSource(Task shutdown)
+    {
+        _ = shutdown.ContinueWith(_ => _internalCts.Dispose(), TaskScheduler.Default);
     }
 }
