@@ -41,7 +41,7 @@ public sealed class KafkaMessageConsumer<TData> : IMessageConsumer<TData>, IDisp
     private readonly CancellationTokenSource _internalCts = new();
     private static readonly TimeSpan ConsumeLoopShutdownTimeout = TimeSpan.FromSeconds(30);
     private Task? _consumeLoop;
-    private readonly object _lifecycleLock = new();
+    private readonly Lock _lifecycleLock = new();
     private Task? _shutdownTask;
 
     public KafkaMessageConsumer(
